@@ -1106,6 +1106,198 @@ class TestFromAlignmentsWithSameReference(unittest.TestCase):
         self.assertEqual(str(msa[2]), "ACGGT")
         self.assertEqual(str(msa[3]), "A---T")
 
+    def test_reference_consensus_annotation(self):
+        """Test that column_annotations["reference_consensus"] is populated correctly.
+
+        Covers all three symbols:
+          '|'  all queries match the reference letter
+          '-'  reference or any query has a gap (indel)
+          '.'  all letters but at least one query differs from reference
+        """
+        aligner = PairwiseAligner()
+        aligner.mismatch_score = -1  # so substitutions align without gaps
+
+        # Case A: insertion (reference gap) and deletion (query gap)
+        pwa1 = next(aligner.align("ACGT", "ACGGT"))  # insertion in query
+        pwa2 = next(aligner.align("ACGT", "AT"))  # deletion in query
+        msa = Alignment.from_alignments_with_same_reference([pwa1, pwa2])
+        # Columns:      A  C  G  -  T
+        #   seq1        A  C  G  G  T
+        #   seq2        A  -  -  -  T
+        # col0 all match ref     -> |
+        # col1 seq2 has gap      -> -
+        # col2 seq2 has gap      -> -
+        # col3 reference has gap -> -
+        # col4 all match ref     -> |
+        self.assertEqual(msa.column_annotations["reference_consensus"], "|---|")
+        self.assertEqual(len(msa.column_annotations["reference_consensus"]), msa.length)
+
+        # Case B: substitution (no gaps anywhere)
+        pwa3 = next(aligner.align("ACGT", "ATGT"))  # C->T at column 1
+        pwa4 = next(aligner.align("ACGT", "ACGT"))  # perfect match
+        msa2 = Alignment.from_alignments_with_same_reference([pwa3, pwa4])
+        # Columns:      A  C  G  T
+        #   seq1        A  T  G  T   <- mismatch at col1
+        #   seq2        A  C  G  T
+        self.assertEqual(msa2.column_annotations["reference_consensus"], "|.||")
+
+        # Case C: mixed — a column that has both a substitution and a match
+        # (query1 differs, query2 matches) still gives '.', and gaps still
+        # override substitutions to give '-'
+        pwa5 = next(aligner.align("ACGT", "ATGT"))  # mismatch at col1
+        pwa6 = next(aligner.align("ACGT", "AT"))  # deletion of CG
+        msa3 = Alignment.from_alignments_with_same_reference([pwa5, pwa6])
+        # Columns:      A  C  G  T
+        #   seq1        A  T  G  T   <- mismatch at col1
+        #   seq2        A  -  -  T   <- gaps at col1, col2
+        # col1: one mismatch, one gap -> gap wins -> '-'
+        self.assertEqual(msa3.column_annotations["reference_consensus"], "|--|")
+
+    def test_compute_reference_consensus_directly(self):
+        """Test the standalone compute_reference_consensus function."""
+        from Bio.Align.msa_reference import compute_reference_consensus
+
+        # All identical
+        self.assertEqual(compute_reference_consensus(["ACGT", "ACGT"]), "||||")
+        # Single substitution
+        self.assertEqual(compute_reference_consensus(["ACGT", "ATGT"]), "|.||")
+        # Gap in reference
+        self.assertEqual(compute_reference_consensus(["A-GT", "ACGT"]), "|-||")
+        # Actually test with a realistic alignment gap
+        self.assertEqual(
+            compute_reference_consensus(["ACG-T", "ACGGT", "A---T"]),
+            "|---|",
+        )
+        # Multiple mismatches — col0: ref=A, q1=T, q2=A → one differs → '.'
+        self.assertEqual(
+            compute_reference_consensus(["ACGT", "TTTT", "AAAA"]),
+            "....",
+        )
+
+    def test_has_reference_consensus_warning(self):
+        """Test that has_reference_consensus warns when column_annotations is missing."""
+        from Bio.Align.msa_reference import has_reference_consensus
+
+        # An MSA without column_annotations should return False and warn
+        plain_msa = Alignment(["ACGT", "ATGT", "ACGT"])
+        self.assertFalse(hasattr(plain_msa, "column_annotations"))
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = has_reference_consensus(plain_msa)
+        self.assertFalse(result)
+        self.assertEqual(len(w), 1)
+        self.assertIn("column_annotations", str(w[0].message))
+
+        # An MSA with the annotation should return True with no warning
+        aligner = PairwiseAligner()
+        pwa1 = next(aligner.align("ACGT", "ACGGT"))
+        pwa2 = next(aligner.align("ACGT", "AT"))
+        msa = Alignment.from_alignments_with_same_reference([pwa1, pwa2])
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = has_reference_consensus(msa)
+        self.assertTrue(result)
+        self.assertEqual(len(w), 0)
+
+    def test_reference_consensus_display(self):
+        """Test that str(msa) shows the consensus line beneath the reference."""
+        aligner = PairwiseAligner()
+        pwa1 = next(aligner.align("ACGT", "ACGGT"))
+        pwa2 = next(aligner.align("ACGT", "AT"))
+        msa = Alignment.from_alignments_with_same_reference([pwa1, pwa2])
+        self.assertEqual(
+            str(msa),
+            "                  0 ACG-T 4\n"
+            "                  0 |---| 5\n"
+            "                  0 ACGGT 5\n"
+            "                  0 A---T 2\n",
+        )
+
+        # With SeqRecord IDs, the reference name should appear on the first
+        # line and the consensus line should still be directly beneath it.
+        ref = SeqRecord(Seq("ACGT"), id="reference")
+        s1 = SeqRecord(Seq("ACGGT"), id="seq1")
+        s2 = SeqRecord(Seq("AT"), id="seq2")
+        pwa3 = next(aligner.align(ref, s1))
+        pwa4 = next(aligner.align(ref, s2))
+        msa2 = Alignment.from_alignments_with_same_reference([pwa3, pwa4])
+        self.assertEqual(
+            str(msa2),
+            "reference         0 ACG-T 4\n"
+            "                  0 |---| 5\n"
+            "seq1              0 ACGGT 5\n"
+            "seq2              0 A---T 2\n",
+        )
+
+    def test_reference_consensus_display_wrapped(self):
+        """Test that the consensus line wraps correctly for long alignments."""
+        aligner = PairwiseAligner()
+        aligner.mismatch_score = -1
+        # 70-letter reference so the display wraps at column 60
+        ref = "A" * 30 + "CGTACGTACG" + "T" * 30
+        seq1 = ref  # identical
+        seq2 = "A" * 30 + "CCTACGTACG" + "T" * 30  # single substitution at col 31
+        pwa1 = next(aligner.align(ref, seq1))
+        pwa2 = next(aligner.align(ref, seq2))
+        msa = Alignment.from_alignments_with_same_reference([pwa1, pwa2])
+
+        consensus = msa.column_annotations["reference_consensus"]
+        self.assertEqual(len(consensus), 70)
+        self.assertEqual(consensus, "|" * 31 + "." + "|" * 38)
+
+        output = str(msa)
+        # Two wrapped blocks separated by a blank line. Each block should
+        # have 4 lines: reference, consensus, seq1, seq2.
+        blocks = output.split("\n\n")
+        self.assertEqual(len(blocks), 2)
+        first_block_lines = blocks[0].rstrip("\n").split("\n")
+        second_block_lines = blocks[1].rstrip("\n").split("\n")
+        self.assertEqual(len(first_block_lines), 4)
+        self.assertEqual(len(second_block_lines), 4)
+        # Consensus line in first block: columns 0-60, starts at position 0,
+        # contains the lone '.' at column 31.
+        self.assertIn(".", first_block_lines[1])
+        self.assertTrue(first_block_lines[1].lstrip().startswith("0 "))
+        # Consensus line in second block: columns 60-70, starts at position
+        # 60, ends at position 70, and is all '|'.
+        self.assertTrue(second_block_lines[1].lstrip().startswith("60 "))
+        self.assertTrue(second_block_lines[1].rstrip().endswith(" 70"))
+        self.assertNotIn(".", second_block_lines[1])
+
+    def test_reference_consensus_undefined_sequences(self):
+        """Test that undefined sequences produce no consensus without crashing."""
+        aligner = PairwiseAligner()
+        pwa1 = next(aligner.align("ACGT", "ACGGT"))
+        pwa2 = next(aligner.align("ACGT", "AT"))
+
+        pwa1_undefined = Alignment([Seq(None, 4), Seq(None, 5)], pwa1.coordinates)
+        pwa2_undefined = Alignment([Seq(None, 4), Seq(None, 2)], pwa2.coordinates)
+        msa = Alignment.from_alignments_with_same_reference(
+            [pwa1_undefined, pwa2_undefined]
+        )
+        # No consensus annotation should be created for undefined sequences
+        self.assertFalse(hasattr(msa, "column_annotations"))
+        # str() should still work and should not include a consensus line
+        output = str(msa)
+        self.assertNotIn("|", output)
+        self.assertEqual(len(output.rstrip("\n").split("\n")), 3)
+
+    def test_reference_consensus_column_slice(self):
+        """Test that column slicing slices the consensus annotation along with the alignment."""
+        aligner = PairwiseAligner()
+        pwa1 = next(aligner.align("ACGT", "ACGGT"))
+        pwa2 = next(aligner.align("ACGT", "AT"))
+        msa = Alignment.from_alignments_with_same_reference([pwa1, pwa2])
+        self.assertEqual(msa.column_annotations["reference_consensus"], "|---|")
+
+        sliced = msa[:, 1:4]
+        self.assertEqual(sliced.column_annotations["reference_consensus"], "---")
+        # The sliced alignment should display its own consensus line
+        self.assertIn("---", str(sliced).split("\n")[1])
+
+        sliced2 = msa[:, 0:2]
+        self.assertEqual(sliced2.column_annotations["reference_consensus"], "|-")
+
 
 if __name__ == "__main__":
     runner = unittest.TextTestRunner(verbosity=2)

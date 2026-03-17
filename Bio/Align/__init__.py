@@ -1133,6 +1133,23 @@ class Alignment:
             >>> str(msa[3])
             'A---T'
 
+            The combined alignment stores a reference-based consensus string in
+            ``column_annotations["reference_consensus"]``, using ``|`` where all
+            query sequences match the reference letter, ``-`` where the
+            reference or any query has a gap, and ``.`` where all are letters
+            but at least one query differs from the reference.  When present,
+            ``str(msa)`` prints this consensus line directly beneath the
+            reference sequence:
+            >>> msa.column_annotations["reference_consensus"]
+            '|---|'
+            >>> print(msa)
+                              0 ACG-T 4
+                              0 |---| 5
+                              0 AC--T 3
+                              0 ACGGT 5
+                              0 A---T 2
+            <BLANKLINE>
+
         Example 2: Using SeqRecord Objects with Metadata
             Consider the following reference and sequences with metadata:
             >>> reference_seqr = SeqRecord(Seq("ACGT"), id="reference", description="desc 1")
@@ -1251,7 +1268,26 @@ class Alignment:
             msa_coordinates.append([reference_position] + list(positions[:, 1]))
 
         msa_coordinates = np.array(msa_coordinates).transpose()
-        return cls(sequences, msa_coordinates)
+        alignment = cls(sequences, msa_coordinates)
+
+        # Compute a reference-based consensus string for the combined
+        # alignment and store it in column_annotations so that it is
+        # preserved (and sliced) by column-slicing operations, and so
+        # that _format_pretty can display it beneath the reference row.
+        # See Bio.Align.msa_reference for the consensus semantics.
+        try:
+            gapped_rows = [alignment[i] for i in range(len(sequences))]
+        except UndefinedSequenceError:
+            pass
+        else:
+            from Bio.Align.msa_reference import compute_reference_consensus
+
+            consensus = compute_reference_consensus(gapped_rows)
+            alignment.column_annotations = {
+                "reference_consensus": consensus
+            }
+
+        return alignment
 
     def __init__(self, sequences, coordinates=None):
         """Initialize a new Alignment object.
@@ -2594,18 +2630,63 @@ class Alignment:
             )
         else:
             m = len(lines) // n
+            # If a reference-based consensus was stored (typically by
+            # from_alignments_with_same_reference), build a pattern line
+            # for each wrapped block.  The detection and pattern
+            # construction are delegated to Bio.Align.msa_reference.
+            from Bio.Align.msa_reference import (
+                build_reference_pattern_lines,
+                has_reference_consensus,
+            )
+
+            write_ref_pattern = has_reference_consensus(self)
+            if write_ref_pattern:
+                pattern_lines, position = build_reference_pattern_lines(
+                    lines, n, m, name_width, position_width
+                )
             final_position_width = len(str(max(self.coordinates[:, -1])))
+            if write_ref_pattern:
+                final_position_width = max(
+                    final_position_width, len(str(position))
+                )
             if column + final_position_width < line_width:
                 if prefix_width + position_width < column:
                     fmt = f" %{final_position_width}d"
                     for i in range(n):
                         lines[m - 1 + i * m] += fmt % self.coordinates[i, -1]
-                blocks = ["\n".join(lines[j::m]) + "\n" for j in range(m)]
+                    if write_ref_pattern:
+                        pattern_lines[-1] += fmt % position
+                if write_ref_pattern:
+                    blocks = [
+                        lines[j]
+                        + "\n"
+                        + pattern_lines[j]
+                        + "\n"
+                        + "\n".join(lines[j + m :: m])
+                        + "\n"
+                        for j in range(m)
+                    ]
+                else:
+                    blocks = ["\n".join(lines[j::m]) + "\n" for j in range(m)]
             else:
-                blocks = ["\n".join(lines[j::m]) + "\n" for j in range(m)]
+                if write_ref_pattern:
+                    blocks = [
+                        lines[j]
+                        + "\n"
+                        + pattern_lines[j]
+                        + "\n"
+                        + "\n".join(lines[j + m :: m])
+                        + "\n"
+                        for j in range(m)
+                    ]
+                else:
+                    blocks = ["\n".join(lines[j::m]) + "\n" for j in range(m)]
                 lines = []
                 fmt = "%s%9d"
-                for i in range(n):
+                lines.append(names[0] + format(self.coordinates[0, -1], "9d"))
+                if write_ref_pattern:
+                    lines.append(fmt % ("          ", position))
+                for i in range(1, n):
                     line = names[i] + format(self.coordinates[i, -1], "9d")
                     lines.append(line)
                 block = "\n".join(lines) + "\n"
@@ -2786,6 +2867,15 @@ class Alignment:
         there is a gap ('-').
         The coordinates shown for this line are the column indices, which can
         be useful when extracting a subalignment.
+
+        Multiple sequence alignments that have a ``"reference_consensus"``
+        entry in ``column_annotations`` (such as those produced by
+        ``Alignment.from_alignments_with_same_reference``) show a similar
+        pattern line directly beneath the first (reference) sequence, where
+        '|' marks columns in which every query matches the reference letter,
+        '-' marks columns with an indel (a gap in the reference or in any
+        query), and '.' marks columns where at least one query has a
+        substitution relative to the reference.
 
         For example,
 
