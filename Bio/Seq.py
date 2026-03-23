@@ -2345,6 +2345,159 @@ class MutableSeq(_SeqAbstractBaseClass):
             raise TypeError("expected a string, Seq or MutableSeq")
 
 
+class ProteinSeq(Seq):
+    """Read-only protein sequence object.
+
+    A ``Seq`` subclass that validates its contents against the IUPAC
+    extended protein alphabet, exposes common sequence-analysis
+    properties, and can convert to and from three-letter amino acid
+    codes.
+
+    >>> from Bio.Seq import ProteinSeq
+    >>> p = ProteinSeq("MAIVMGRWKGAR")
+    >>> p
+    ProteinSeq('MAIVMGRWKGAR')
+    >>> print("%0.2f" % p.molecular_weight)
+    1375.71
+    >>> p.seq3()
+    'MetAlaIleValMetGlyArgTrpLysGlyAlaArg'
+    >>> ProteinSeq.from_seq3("MetAlaIleValMetGlyArgTrpLysGlyAlaArg")
+    ProteinSeq('MAIVMGRWKGAR')
+
+    Invalid residues raise a ``ValueError``:
+
+    >>> ProteinSeq("MAIVMGR8KGAR")
+    Traceback (most recent call last):
+    ...
+    ValueError: Invalid protein residue(s): 8
+    """
+
+    # Allow the extended alphabet plus stop (*) and gap (-) characters.
+    _valid_letters = frozenset(IUPACData.extended_protein_letters + "*-")
+    _1to3 = dict(IUPACData.protein_letters_1to3_extended, **{"*": "Ter", "-": "---"})
+    _3to1 = {v.upper(): k for k, v in _1to3.items()}
+
+    def __init__(self, data, length=None):
+        """Create and validate a ProteinSeq object.
+
+        Accepts the same ``data`` and ``length`` arguments as ``Seq``.
+        After construction, any defined sequence content is checked
+        against the IUPAC extended protein alphabet (case-insensitive),
+        also allowing ``*`` (stop) and ``-`` (gap).
+        """
+        super().__init__(data, length)
+        if self.defined:
+            letters = set(self._data.decode("ASCII").upper())
+            invalid = letters - self._valid_letters
+            if invalid:
+                raise ValueError(
+                    "Invalid protein residue(s): " + ", ".join(sorted(invalid))
+                )
+
+    @classmethod
+    def from_seq3(cls, seq, custom_map=None, undef_code="X"):
+        """Create a ProteinSeq from a three-letter amino acid sequence.
+
+        The input is case-insensitive.  Unknown three-letter codes are
+        replaced by ``undef_code`` (default ``"X"``).  Additional codes
+        may be supplied via ``custom_map``, e.g. ``{"Sec": "U"}``.
+
+        >>> ProteinSeq.from_seq3("MetAlaIleVal")
+        ProteinSeq('MAIV')
+        >>> ProteinSeq.from_seq3("METalaILEval")
+        ProteinSeq('MAIV')
+        """
+        seq = str(seq)
+        if len(seq) % 3:
+            raise ValueError(
+                "Three-letter sequence length must be a multiple of 3."
+            )
+        if custom_map:
+            table = dict(cls._3to1)
+            table.update((k.upper(), v) for k, v in custom_map.items())
+        else:
+            table = cls._3to1
+        one = "".join(
+            table.get(seq[i : i + 3].upper(), undef_code)
+            for i in range(0, len(seq), 3)
+        )
+        return cls(one)
+
+    def seq3(self, custom_map=None, undef_code="Xaa"):
+        """Return the sequence as a string of three-letter amino acid codes.
+
+        >>> ProteinSeq("MAIVMGR*").seq3()
+        'MetAlaIleValMetGlyArgTer'
+        >>> ProteinSeq("MA-R").seq3(undef_code="---")
+        'MetAla---Arg'
+        """
+        if custom_map:
+            table = dict(self._1to3)
+            table.update(custom_map)
+        else:
+            table = self._1to3
+        return "".join(table.get(aa.upper(), undef_code) for aa in str(self))
+
+    # ------------------------------------------------------------------
+    # Sequence-analysis properties.  These lazily import SeqUtils
+    # helpers to avoid a circular import between Bio.Seq and
+    # Bio.SeqUtils.
+    # ------------------------------------------------------------------
+
+    def _analysis(self):
+        from Bio.SeqUtils.ProtParam import ProteinAnalysis
+
+        return ProteinAnalysis(str(self).replace("-", "").replace("*", ""))
+
+    @property
+    def molecular_weight(self):
+        """Average molecular weight of the protein in Daltons (float)."""
+        from Bio.SeqUtils import molecular_weight
+
+        seq = str(self).replace("-", "").replace("*", "")
+        return molecular_weight(seq, seq_type="protein")
+
+    @property
+    def isoelectric_point(self):
+        """Theoretical isoelectric point (pI) of the protein (float)."""
+        return self._analysis().isoelectric_point()
+
+    @property
+    def aromaticity(self):
+        """Aromaticity according to Lobry 1994 (float between 0 and 1)."""
+        return self._analysis().aromaticity()
+
+    @property
+    def instability_index(self):
+        """Instability index according to Guruprasad et al. 1990 (float)."""
+        return self._analysis().instability_index()
+
+    @property
+    def gravy(self):
+        """Grand average of hydropathicity (Kyte & Doolittle, float)."""
+        return self._analysis().gravy()
+
+    @property
+    def amino_acid_count(self):
+        """Dictionary mapping each standard amino acid to its count."""
+        return self._analysis().count_amino_acids()
+
+    # ------------------------------------------------------------------
+    # Nucleotide-only operations are not meaningful for proteins.
+    # ------------------------------------------------------------------
+
+    def _not_nucleotide(self, *args, **kwargs):
+        raise TypeError("Operation not defined for protein sequences.")
+
+    complement = _not_nucleotide
+    complement_rna = _not_nucleotide
+    reverse_complement = _not_nucleotide
+    reverse_complement_rna = _not_nucleotide
+    transcribe = _not_nucleotide
+    back_transcribe = _not_nucleotide
+    translate = _not_nucleotide
+
+
 class UndefinedSequenceError(ValueError):
     """Sequence contents is undefined."""
 

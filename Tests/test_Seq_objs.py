@@ -16,6 +16,7 @@ from Bio.Data.IUPACData import ambiguous_dna_values
 from Bio.Data.IUPACData import ambiguous_rna_values
 from Bio.Seq import _UndefinedSequenceData
 from Bio.Seq import MutableSeq
+from Bio.Seq import ProteinSeq
 from Bio.Seq import Seq
 from Bio.Seq import translate
 from Bio.Seq import UndefinedSequenceError
@@ -1833,6 +1834,70 @@ class PartialSequenceTests(unittest.TestCase):
         self.assertEqual(repr(u), "Seq({3: 'acgu', 11: 'ACGU'}, length=20)")
         s = u.back_transcribe()
         self.assertEqual(repr(s), "Seq({3: 'acgt', 11: 'ACGT'}, length=20)")
+
+
+class TestProteinSeq(unittest.TestCase):
+    """Tests for the ProteinSeq subclass."""
+
+    def test_validation(self):
+        # Valid extended alphabet, stop and gap allowed, case-insensitive.
+        ProteinSeq("ACDEFGHIKLMNPQRSTVWYBXZJUO*-")
+        ProteinSeq("maivmgr")
+        # Invalid residues rejected.
+        with self.assertRaises(ValueError):
+            ProteinSeq("MAIV8GR")
+        with self.assertRaises(ValueError):
+            ProteinSeq("MAIV.GR")
+
+    def test_is_seq_subclass(self):
+        p = ProteinSeq("MAIVMGR")
+        self.assertIsInstance(p, Seq)
+        self.assertEqual(str(p), "MAIVMGR")
+        # Slicing preserves the type.
+        self.assertIsInstance(p[1:4], ProteinSeq)
+        self.assertEqual(str(p[1:4]), "AIV")
+
+    def test_seq3_roundtrip(self):
+        p = ProteinSeq("MAIVMGRWKGAR")
+        three = p.seq3()
+        self.assertEqual(three, "MetAlaIleValMetGlyArgTrpLysGlyAlaArg")
+        self.assertEqual(ProteinSeq.from_seq3(three), p)
+        # Stop codon and gap handling.
+        self.assertEqual(ProteinSeq("MA*").seq3(), "MetAlaTer")
+        self.assertEqual(ProteinSeq.from_seq3("MetAlaTer"), ProteinSeq("MA*"))
+
+    def test_from_seq3_case_insensitive(self):
+        self.assertEqual(
+            ProteinSeq.from_seq3("METalaILEval"), ProteinSeq("MAIV")
+        )
+        with self.assertRaises(ValueError):
+            ProteinSeq.from_seq3("MetAl")  # not a multiple of 3
+
+    def test_properties(self):
+        p = ProteinSeq("MAIVMGRWKGAR")
+        self.assertAlmostEqual(p.molecular_weight, 1375.71, places=2)
+        self.assertIsInstance(p.isoelectric_point, float)
+        self.assertIsInstance(p.aromaticity, float)
+        self.assertIsInstance(p.gravy, float)
+        self.assertIsInstance(p.instability_index, float)
+        counts = p.amino_acid_count
+        self.assertEqual(counts["M"], 2)
+        self.assertEqual(counts["A"], 2)
+        self.assertEqual(counts["R"], 2)
+
+    def test_nucleotide_methods_blocked(self):
+        p = ProteinSeq("MAIVMGR")
+        for name in (
+            "complement",
+            "complement_rna",
+            "reverse_complement",
+            "reverse_complement_rna",
+            "transcribe",
+            "back_transcribe",
+            "translate",
+        ):
+            with self.assertRaises(TypeError):
+                getattr(p, name)()
 
 
 if __name__ == "__main__":
