@@ -106,6 +106,13 @@ try:
 except ImportError:
     pass
 
+# Mutation impact predictor
+# Depends on NeighborSearch / kdtrees C module
+try:
+    from .MutationImpact import MutationImpactPredictor
+except ImportError:
+    pass
+
 # Native Shrake-Rupley algorithm for SASA calculations.
 # Depends on kdtrees C module
 try:
